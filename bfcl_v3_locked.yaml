@@ -1,0 +1,55 @@
+# ==============================================================================
+# LOCKED EVALUATION CONFIG — configs/eval/bfcl_v3_locked.yaml
+# ==============================================================================
+# READ-ONLY RED LINE (per AGENTS.md Section 5):
+#   Do NOT change datasets, subset_list, temperature, or max_tokens across
+#   experiments so all models (Base / Reference / SFT / GRPO) are evaluated
+#   under identical conditions.
+#
+# Environment: MI300X-GPU (requires local OpenAI-compatible server via
+#              `swift deploy --infer_backend vllm` on port 8000).
+#
+# Quick smoke test (20 samples per subset):
+#   python -c "import yaml; from evalscope import TaskConfig, run_task; \
+#     cfg = yaml.safe_load(open('configs/eval/bfcl_v3_locked.yaml')); \
+#     cfg['limit'] = 20; cfg['work_dir'] = 'outputs/eval/smoke_bfcl_v3'; \
+#     run_task(TaskConfig(**cfg))"
+#
+# Full locked evaluation (override only model & work_dir per EXP_ID):
+#   python -c "import yaml; from evalscope import TaskConfig, run_task; \
+#     cfg = yaml.safe_load(open('configs/eval/bfcl_v3_locked.yaml')); \
+#     cfg['model'] = 'qwen3-4b-base'; \
+#     cfg['work_dir'] = 'outputs/eval/base_qwen3_4b_bfcl_20261127'; \
+#     run_task(TaskConfig(**cfg))"
+# ==============================================================================
+
+model: qwen3-4b-base
+api_url: http://127.0.0.1:8000/v1
+api_key: EMPTY
+eval_type: openai_api
+eval_batch_size: 10
+dataset_hub: modelscope
+
+datasets:
+  - bfcl_v3
+
+dataset_args:
+  bfcl_v3:
+    subset_list:
+      - simple
+      - multiple
+      - parallel
+      - parallel_multiple
+      - live_simple
+      - live_multiple
+      - irrelevance
+      - live_irrelevance
+    extra_params:
+      is_fc_model: true
+
+generation_config:
+  temperature: 0.0
+  max_tokens: 2048
+  parallel_tool_calls: true
+
+work_dir: outputs/eval/base_qwen3_4b_bfcl
