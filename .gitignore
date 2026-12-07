@@ -26,6 +26,5 @@ saves/
 logs/
 wandb/
 .cache/
-*.log
-data/
 .DS_Store
+data/raw/
