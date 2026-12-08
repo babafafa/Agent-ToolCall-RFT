@@ -197,8 +197,10 @@ def test_pareto_frontier_and_svg_generation():
     our_pts = [p for p in RECORDED_MILESTONES if p.get("group") != "reference"]
     frontier_macro = compute_pareto_frontier(our_pts, y_key="macro_acc")
     frontier_micro = compute_pareto_frontier(our_pts, y_key="micro_acc")
-    assert len(frontier_macro) >= 2
+    # Model Soup strictly dominates all trained models on Macro (93.5 tok, 85.31%),
+    # while Micro forms a 3-point Pareto frontier: Soup (81.36%) -> GRPO v5 (81.44%) -> GRPO v6 (81.53%).
+    assert len(frontier_macro) >= 1
     assert len(frontier_micro) >= 3
-    svg = render_pareto_svg(RECORDED_MILESTONES, y_key="macro_acc")
+    svg = render_pareto_svg(RECORDED_MILESTONES, y_key="micro_acc")
     assert svg.startswith("<svg") and "</svg>" in svg
-    assert "GRPO v5" in svg and "Model Soup" in svg
+    assert "GRPO v6" in svg and "Model Soup" in svg
