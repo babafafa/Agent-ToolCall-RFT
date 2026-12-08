@@ -1,0 +1,37 @@
+# ==============================================================================
+# MULTI-TURN EVALUATION CONFIG — configs/eval/bfcl_v3_multiturn.yaml
+# ==============================================================================
+# Companion config to the read-only `configs/eval/bfcl_v3_locked.yaml`
+# (which locks the 8 single-turn subsets). Evaluates multi-turn agent tool
+# execution, missing-parameter clarification, and missing-function handling.
+#
+# Environment: AutoDL 48GB GPU / MI300X-GPU (local vLLM server on port 8000
+#              with `--reasoning_parser qwen3`).
+# ==============================================================================
+
+model: qwen3-4b-multiturn-v6
+api_url: http://127.0.0.1:8000/v1
+api_key: EMPTY
+eval_type: openai_api
+eval_batch_size: 8
+dataset_hub: modelscope
+
+datasets:
+  - bfcl_v3
+
+dataset_args:
+  bfcl_v3:
+    subset_list:
+      - multi_turn_base
+      - multi_turn_miss_param
+      - multi_turn_miss_func
+      - multi_turn_long_context
+    extra_params:
+      is_fc_model: true
+
+generation_config:
+  temperature: 0.0
+  max_tokens: 1024
+  parallel_tool_calls: true
+
+work_dir: outputs/eval/multiturn_qwen3_4b_v6

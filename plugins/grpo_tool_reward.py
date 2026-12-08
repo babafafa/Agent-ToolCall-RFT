@@ -620,3 +620,180 @@ class ToolSoftGatedORM(ORM):
 
 
 orms["tool_soft_gated_reward"] = ToolSoftGatedORM
+
+
+# ---------------------------------------------------------------------------
+# E4-Disciplined Soft-Gated v2 Reward (`tool_soft_gated_v2_reward`)
+# Targets the #1 remaining error bucket in GRPO v5 (E4_ARG_VALUE = 331):
+#   1) Heavy restraint penalty (-0.25/key) on unmentioned optional parameters;
+#   2) Explicit JSON Schema `enum` violation check (caps similarity at 0.10
+#      if predicted value violates declared enum choices);
+#   3) Preserves smooth string/numeric/list partial credit + 0.25 exact bonus.
+# ---------------------------------------------------------------------------
+
+def _check_enum_violation(pred_val: Any, prop_spec: Optional[Dict[str, Any]]) -> bool:
+    """Return True if schema property declares `enum` and pred_val is not in it."""
+    if not isinstance(prop_spec, dict):
+        return False
+    enum_vals = prop_spec.get("enum")
+    if not isinstance(enum_vals, list) or not enum_vals:
+        return False
+    return not any(_strict_value_equal(pred_val, ev) for ev in enum_vals)
+
+
+def _score_single_call_args_soft_v2(
+    pred_args: Dict[str, Any],
+    gt_args: Dict[str, Any],
+    tool_schema: Optional[Dict[str, Any]],
+) -> Tuple[float, bool]:
+    if not gt_args:
+        if not pred_args:
+            return 1.0, True
+        return max(0.0, 1.0 - 0.30 * len(pred_args)), False
+
+    props_map: Dict[str, Dict[str, Any]] = {}
+    if isinstance(tool_schema, dict):
+        params = tool_schema.get("parameters", {})
+        if isinstance(params, dict):
+            raw_props = params.get("properties")
+            if isinstance(raw_props, dict) and raw_props:
+                props_map = {k: (v if isinstance(v, dict) else {}) for k, v in raw_props.items()}
+            elif params and "type" not in params:
+                props_map = {k: (v if isinstance(v, dict) else {}) for k, v in params.items()}
+
+    schema_props = set(props_map.keys())
+    sim_sum = 0.0
+    exact_count = 0
+    for k, gt_v in gt_args.items():
+        if k in pred_args:
+            pv = pred_args[k]
+            if _check_enum_violation(pv, props_map.get(k)):
+                sim = 0.10
+            else:
+                sim = _soft_value_similarity(pv, gt_v)
+            sim_sum += sim
+            if sim >= 0.999:
+                exact_count += 1
+
+    base = sim_sum / len(gt_args)
+    extra_optional_keys = 0
+    hallucinated_keys = 0
+    for k in pred_args:
+        if k not in gt_args:
+            if schema_props and k not in schema_props:
+                hallucinated_keys += 1
+            else:
+                extra_optional_keys += 1
+
+    # Stronger restraint against over-filling unmentioned optional defaults (-0.25 vs -0.15)
+    penalty = 0.25 * extra_optional_keys + 0.35 * hallucinated_keys
+    score = max(0.0, base - penalty)
+    exact = (exact_count == len(gt_args)) and (extra_optional_keys == 0) and (hallucinated_keys == 0)
+    return score, exact
+
+
+def _compute_arg_match_soft_v2(
+    pred_calls: List[Dict[str, Any]],
+    gt_calls: List[Dict[str, Any]],
+    schema_map: Dict[str, Dict[str, Any]],
+) -> Tuple[float, bool]:
+    if not gt_calls:
+        return (1.0, True) if not pred_calls else (0.0, False)
+    if not pred_calls:
+        return 0.0, False
+
+    used_pred = set()
+    total_score = 0.0
+    all_exact = len(pred_calls) == len(gt_calls)
+
+    for gt in gt_calls:
+        best_idx = -1
+        best_score = -1.0
+        best_exact = False
+        for idx, pred in enumerate(pred_calls):
+            if idx in used_pred or pred["name"] != gt["name"]:
+                continue
+            sc, ex = _score_single_call_args_soft_v2(
+                pred["arguments"], gt["arguments"], schema_map.get(gt["name"])
+            )
+            if sc > best_score:
+                best_score = sc
+                best_idx = idx
+                best_exact = ex
+        if best_idx >= 0:
+            used_pred.add(best_idx)
+            total_score += best_score
+            all_exact = all_exact and best_exact
+        else:
+            all_exact = False
+
+    denom = max(len(gt_calls), len(pred_calls))
+    return total_score / denom, all_exact
+
+
+def score_tool_soft_gated_v2(
+    completion: str,
+    solution: Any,
+    tools: Any = None,
+    max_think_chars: int = 1600,
+) -> float:
+    """
+    E4-Disciplined Soft-Gated v2 Reward (`tool_soft_gated_v2_reward`).
+    Range: [-0.8, 1.0]. Combines smooth partial credit with strict enum checks
+    and stronger penalty against over-filling unmentioned optional arguments.
+    """
+    pred_calls, format_ok, think_chars, body = parse_completion(completion)
+    gt_calls = _extract_ground_truth(solution)
+    schema_map = _extract_schema_map(tools)
+
+    if not format_ok:
+        return 0.0
+
+    len_penalty = 0.0
+    if think_chars > max_think_chars:
+        overflow_ratio = min(1.0, (think_chars - max_think_chars) / max_think_chars)
+        len_penalty = 0.15 * overflow_ratio
+
+    if len(gt_calls) == 0:
+        if len(pred_calls) == 0:
+            if len(body.strip()) < 5:
+                return 0.0
+            return _sanitize_float(max(0.0, 1.0 - len_penalty))
+        if _has_placeholder_hallucination(pred_calls):
+            return -0.8
+        return -0.5
+
+    if len(pred_calls) == 0:
+        return 0.0
+
+    if schema_map and any(c["name"] not in schema_map for c in pred_calls):
+        return -0.3
+
+    tool_f1 = _compute_tool_f1(pred_calls, gt_calls)
+    if tool_f1 <= 0.0:
+        return 0.0
+
+    arg_score, all_exact = _compute_arg_match_soft_v2(pred_calls, gt_calls, schema_map)
+    exact_bonus = 0.25 if all_exact else 0.0
+    reward = 0.15 * tool_f1 + 0.60 * arg_score + exact_bonus - len_penalty
+    return _sanitize_float(max(-0.8, min(1.0, reward)))
+
+
+class ToolSoftGatedV2ORM(ORM):
+    """ms-swift GRPO external reward plugin: E4-disciplined soft-gated v2 reward."""
+
+    def __call__(
+        self,
+        completions: List[str],
+        solution: List[Any],
+        tools: Optional[List[Any]] = None,
+        **kwargs: Any,
+    ) -> List[float]:
+        tools_list = tools if tools is not None else [None] * len(completions)
+        return [
+            score_tool_soft_gated_v2(comp, sol, t)
+            for comp, sol, t in zip(completions, solution, tools_list)
+        ]
+
+
+orms["tool_soft_gated_v2_reward"] = ToolSoftGatedV2ORM

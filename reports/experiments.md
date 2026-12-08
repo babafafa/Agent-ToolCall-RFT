@@ -1,27 +1,53 @@
 # 实验主台账（BFCL-v3 Agent 工具调用后训练）
 
-> 所有实验严格按 `AGENTS.md` 命名：`<stage>_<model>_<tag>_<YYYYMMDD>`，并使用 `configs/eval/bfcl_v3_locked.yaml` 统一评测。
+> 所有实验严格按 `AGENTS.md` 命名：`<stage>_<model>_<tag>_<YYYYMMDD>`，并在相同评测协议（BFCL-v3 8 个单轮核心子集，共 **3,433 题**，`temperature=0.0`，`parallel_tool_calls=true`，`is_fc_model=true`）下统一评测。完整排障过程与机理解析见 [project_full_review.md](file:///e:/desktop/Agent-ToolCall-RFT-main/Agent-ToolCall-RFT-main/reports/project_full_review.md)。
 
 ## 1. 核心消融与主指标对比表
 
-| EXP_ID | 阶段 | 数据集 / 奖励配置 | Simple | Multiple | Parallel | Parallel Multi | Live Simple | Live Multi | Irrelevance | Live Irrel | Overall | 关键发现与异常记录 |
-| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| `base_qwen3_4b_bfcl_YYYYMMDD` | Baseline (Base) | 零样本起点 | - | - | - | - | - | - | - | - | - | 预期 E1 格式错占主导 |
-| `ref_qwen3_4b_nothink_YYYYMMDD` | 参照基线 (Instruct) | 官方非思考版 | - | - | - | - | - | - | - | - | - | 4B 同尺寸参照线 |
-| `sft_qwen3_4b_distill_raw_YYYYMMDD` | Baseline SFT | 普通蒸馏集 | - | - | - | - | - | - | - | - | - | 过格式关后做 E2–E6 归因 |
-| `sft_qwen3_4b_rft_balanced_YYYYMMDD` | RFT SFT | 短板扩题+三层清洗 | - | - | - | - | - | - | - | - | - | 对比普通蒸馏净增益 |
-| `grpo_qwen3_4b_linear_rm_YYYYMMDD` | GRPO 对照 | 线性加权奖励 | - | - | - | - | - | - | - | - | - | 观察奖励稀释现象 |
-| `grpo_qwen3_4b_gated_rm_YYYYMMDD` | GRPO 主实验 | 门控主奖励+拒答重罚 | - | - | - | - | - | - | - | - | - | 记录 Call Rate 与长度曲线 |
+| EXP_ID | 阶段 | 数据集 / 奖励与关键配置 | Simple (400) | Multiple (200) | Parallel (200) | Parallel Multi (200) | Live Simple (258) | Live Multi (1053) | Irrelev (240) | Live Irrel (882) | Micro Overall | Macro Avg | 关键发现与异常记录 |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `base_qwen3_4b_bfcl_20261127` | Baseline (Base) | 零样本预训练起点 | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 100.0%* | 100.0%* | *调用 0%* | - | 无 `<tool_call>` 协议能力；*拒答因 0% 调用率虚高 |
+| `ref_qwen3_4b_nothink_20261127` | 参照标杆 (Official) | 官方 `Qwen3-4B` (`enable_thinking=false`) | - | - | 88.5% | - | 74.4% | - | - | 82.1% | **82.73%** (2840) | **85.48%** | 同尺寸全量后训练硬标杆；Live 错题占 80.4% |
+| `sft_qwen3_4b_v0_frozen_emb_20261128` | SFT 踩坑版 | 工具拼入 `user` + 常规 LoRA 冻结词表层 | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.00% | 0.00% | 训推模板失配 + 特殊 token 坍缩为 `\tNdrFc` (70564) |
+| `sft_qwen3_4b_distill_raw_20261128` | Baseline SFT | `xlam_raw_hermes.jsonl` (1,543 条, 0% 拒答) | - | - | - | - | - | **74.4%** | 8.8% | 10.4% | 58.32% | 68.64% | 正调用极果断 (`E2=38`)，拒答崩盘 (`E6=1010`) |
+| `sft_qwen3_4b_rft_hermes_emb_20261128` | RFT SFT v1 | `xlam_rft_hermes.jsonl` (1,595 条, 31% 伪拒答) | 91.8% | 92.0% | 87.5% | 81.0% | 76.4% | 70.5% | 88.3% | 76.4% | **79.03%** (2713) | **82.98%** | **较 Raw 暴涨 +20.71%**；暴露“SFT 拒答税” (`E2: 38→89`) |
+| `grpo_qwen3_4b_v1_xlam1k_20261128` | GRPO v1 (on SFTv1) | `grpo_train_hermes_1k` (20% 简单拒答) + `tool_gated` | - | 93.5% | - | **87.0%** | - | - | - | - | 77.80% | 82.98% | 并行多调 `+6.0%`，简单拒答 8/8 零梯度致 `E6+41` |
+| `grpo_qwen3_4b_v2_hard_irrel_20261128` | GRPO v2 (on SFTv1) | `grpo_train_hermes_v2_1k` (35% 缺必填参硬拒答) | - | - | - | - | - | - | 89.2% | - | 78.12% | 83.02% | 注入自然缺失必填参恢复拒答梯度，`E6` 降 16 题 |
+| `grpo_qwen3_4b_v3_mixed_1k_20261128` | GRPO v3 (on SFTv1) | `grpo_train_hermes_v3_mixed_1k` (50% Hermes + 50% xLAM) | - | - | - | - | 76.0% | - | - | 73.8% | 78.18% | 83.07% | 宏平均超 SFT v1；确诊 1.5k 纯 xLAM 底座缺 Live 分布 |
+| `soup_qwen3_4b_sftv1_grpov3_20261128` | Soup 探索 | `0.5 SFT v1 + 0.5 GRPO v3` 线性融合 | - | - | - | - | - | 70.4% | - | - | 78.09% | 82.94% | `live_multiple` 拉回 70.4%，单题延迟降至 1.977s |
+| `sft_qwen3_4b_v2_mixed_dirty_20261129` | SFT v2 (脏版) | `sft_v2_mixed_hermes` (3,390 条, 未洗 `<think>`) | - | - | - | 17.5% | - | - | 91.7% | **93.0%** | 74.13% | - | 496 条 `<think>` 内含 `<tool_call>` 字面量撞崩 vLLM (`E1=366`) |
+| `sft_qwen3_4b_v2_mixed_clean_20261129` | **SFT v2 (Clean)** | `sft_v2_mixed_hermes_clean` (3,390 条) + `qwen3` 解析器 | - | - | - | - | - | 64.4% | - | 92.5% | **80.95%** (2779) | **83.74%** | **清洗重训暴涨 +6.82%** (`E1: 366→17`)；主短板聚焦 `E2=203` |
+| `grpo_qwen3_4b_v2base_static1k_20261129` | Static GRPO | SFT v2 Clean + 静态 1k (`max_comp=512`) | - | - | - | - | - | - | - | - | 81.01% | 83.96% | `frac_reward_zero_std=0.75~1.0` 零方差饱和，仅 `+0.06%` |
+| `grpo_qwen3_4b_v4_hard_boundary_20261129` | GRPO v4 (硬 E4) | **373 边界难例** (`pass@4`) + `tool_gated_reward` | - | - | - | - | - | - | - | - | 80.75% | 83.98% | `E2` 暴降 30 题，但 0/1 参数断崖引发 `E2→E4 (+31)` 迁移 |
+| `grpo_qwen3_4b_v5_soft_gated_20261130` | **GRPO v5 (软 E4)** | **373 边界难例** (`pass@4`) + `tool_soft_gated_reward` | - | 92.5% | **90.0%** | - | 76.4% | - | 91.3% | 90.8% | **81.44%** (2796) | **84.63%** | **纯单模型冠军 (+0.69% vs v4)**，末段零方差率 0.0，`E2` 累计降 50 题 |
+| `soup_qwen3_4b_sftv1_grpov4_20261130` | **Model Soup A** | `0.5 SFT v1 + 0.5 GRPO v4` 互补权重融合 | - | - | - | 86.5% | **79.1%** | - | 91.7% | - | 81.36% | **85.33%** | **全场最高 Macro**（距官方仅 0.15%），`1+1>2` 涌现，延迟 2.059s (-43%) |
+| `soup_qwen3_4b_sftv1_grpov5_20261130` | **Model Soup B** | `0.5 SFT v1 + 0.5 GRPO v5` 互补权重融合 | - | **94.0%** | - | - | - | 69.9% | **92.1%** | - | 81.30% | 85.06% | 刷新 `multiple` (94.0%) 与 `irrelevance` (92.1%) 两项全场纪录 |
 
-## 2. 错题归因分布（E1–E6）
+---
 
-| EXP_ID | E1_FORMAT | E2_TOOL_SEL | E3_SCHEMA | E4_ARG_VAL | E5_PARALLEL | E6_OVER_CALL | 备注 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| `sft_qwen3_4b_distill_raw_YYYYMMDD` | - | - | - | - | - | - | 锁定 Top 2–3 能力短板 |
-| `grpo_qwen3_4b_gated_rm_YYYYMMDD` | - | - | - | - | - | - | 验证目标短板显著下降 |
+## 2. 错题归因分布演进矩阵（E1–E6，全集 3,433 题）
 
-## 3. 可迁移经验结论与踩坑复盘
+| EXP_ID | 总错题数 | `E1_FORMAT` | `E2_TOOL_SEL` | `E3_SCHEMA` | `E4_ARG_VAL` | `E5_PARALLEL` | `E6_OVER_CALL` | 核心迁移现象与诊断备注 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `ref_qwen3_4b_nothink_20261127` (官方标杆) | 593 | 3 (0.5%) | 90 (15.2%) | 21 (3.5%) | 266 (44.9%) | 26 (4.4%) | 187 (31.5%) | 锁定 E4、E6、E2 三大核心短板（Live 占错题 80.4%） |
+| `sft_qwen3_4b_distill_raw_20261128` | 1,431 | - | 38 | - | - | - | 1,010 | 0% 拒答导致遇到缺参/无关题全量脑补占位符硬调 |
+| `sft_qwen3_4b_rft_hermes_emb_20261128` | 720 | 2 (0.3%) | 89 (12.4%) | 23 (3.2%) | 322 (44.7%) | 47 (6.5%) | 237 (32.9%) | `E6` 暴降 76.5% (`1010→237`)；静态拒答带来 `E2` 拒答税 (`38→89`) |
+| `sft_qwen3_4b_v2_mixed_dirty_20261129` | 888 | **366** | - | 8 | 245 | - | 82 | `<think>` 内 `<tool_call>` 泄漏撞崩 vLLM 解析器 |
+| `sft_qwen3_4b_v2_mixed_clean_20261129` | 654 | **17** (2.6%) | 203 (31.0%) | **17** (2.6%) | 308 (47.1%) | **20** (3.1%) | **89** (13.6%) | `E1` 降 95.4%，`E3/E5/E6` 全面优于官方；剩余矛盾高度聚焦 `E2/E4` |
+| `grpo_qwen3_4b_v4_hard_boundary_20261129` | 661 | - | **173** (-30) | - | 339 (+31) | - | - | 零同情分破除拒答税，但二值参数匹配造成 `E2 → E4` 断崖转移 |
+| `grpo_qwen3_4b_v5_soft_gated_20261130` | **637** | - | **153** (-50) | **17** | **331** (-8 vs v4) | - | - | 连续软梯度平滑接住解锁调用，实现单模型总错题最少 |
+| `soup_qwen3_4b_sftv1_grpov4_20261130` | 640 | - | - | - | **300** | - | - | 同源互补融合同时压低 `E4` 与推理输出长度 (115 tokens) |
 
-- **数据与 RFT**：
-- **GRPO 奖励设计与 Reward Hacking**：
-- **模型缩放（4B vs 8B）**：
+---
+
+## 3. 可迁移工程经验与踩坑复盘沉淀
+
+- **数据工程与训推对齐**：
+  1. **防泄漏与靶向 RFT 远胜盲目扩量**：5-gram 倒排索引去重 + L1/L2/L3 AST 强校验拒绝采样，在 ~1.55k 同等小样本规模下即可较朴素蒸馏拉开 **+20.71%** 差距。
+  2. **`-Base` 模型 LoRA 必解冻词表层**：纯预训练基座的 `<think>`、`<tool_call>`、`<|im_end|>` 行向量未经训练，LoRA 必须配置 `--modules_to_save embed_tokens lm_head`，否则解码点积会被随机方向冷门词（如 `\tNdrFc`）截胡且无法停机。
+  3. **100% 训推模板对齐与思考链卫生**：必须使用顶层序列化 `tools` + `--agent_template hermes` 对齐线上 vLLM `<tools>` 系统提示；蒸馏数据必须清洗 `<think>` 内提及的字面量控制标签（如 `<tool_call>`），并在服务端开启 `--reasoning_parser qwen3`。
+- **GRPO 奖励设计与 On-Policy 难例挖掘**：
+  1. **拒绝静态全量池空转**：当 SFT 底座已达 ~81% 时，静态高难池中 **82.8%** 样本已无组内方差（`frac_reward_zero_std` 趋近 1.0）；使用 `pass@4` 筛出 $0 < \text{pass@4} < 1$ 的边界难例（373 条）做 120 步短程强化，效率与增益远超千条静态长训。
+  2. **分层门控防 Hacking + 连续软梯度破断崖**：格式硬门控（`0.0`）、正样本漏调零同情分（`0.0`，破除线性加权 `0.30` 奖励稀释）、占位符幻觉重罚（`-0.8`）守住合规底线；在此之上对字符串/数值/列表参数引入封顶 `0.70~0.75` 的保类型软相似度 + `0.25` 精确匹配大奖，可彻底解决 `E2 → E4` 梯度断崖迁移。
+- **同源模型融合（Model Soup）**：
+  - 同一 Base 分化出的“果断调用型 SFT”与“严守边界型 GRPO”在参数空间具备高度线性连通性，零成本 `0.5 / 0.5` 插值即可在准确率与推理延迟（提速 43%）上同时逼近帕累托前沿。

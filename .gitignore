@@ -1,6 +1,12 @@
-# Python 缓存
+# 密钥与环境变量（严禁提交任何真实 API Key / Token）
+.env
+.env.*
+!.env.example
+
+# Python 缓存与测试缓存
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .ipynb_checkpoints/
 .venv/
 venv/
